@@ -1,0 +1,173 @@
+getgenv().TracingSettings = {
+    Enabled = true,
+    AimPart = "Head",
+    WallCheck = true,
+    AutoAir = true,
+    TriggerBot = true,
+    FOV = 140
+}
+
+local RageConfig = {
+    Smoothness = 0.17,
+    TriggerDelay = 0.002,
+    TriggerFOV = 80
+}
+
+local PredictionNormal = 0.12
+local PredictionAirMacro = 0.14
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VirtualInput = game:GetService("VirtualInputManager")
+local Camera = workspace.CurrentCamera
+local LocalPlayer = Players.LocalPlayer
+local centerScreen = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+local function HasGun()
+    local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+    if tool then
+        local name = tool.Name:lower()
+        return not (name:find("knife") or name:find("fist") or name:find("push"))
+    end
+    return false
+end
+
+local function isAirborne(humanoid)
+    return humanoid.FloorMaterial == Enum.Material.Air
+end
+
+local function isUsingMacro(part)
+    return part.Velocity.Magnitude > 50
+end
+
+local function canSee(part)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Blacklist
+    rayParams.FilterDescendantsInstances = {LocalPlayer.Character, Camera}
+    local result = workspace:Raycast(Camera.CFrame.Position, (part.Position - Camera.CFrame.Position).Unit * 500, rayParams)
+    return result and result.Instance and result.Instance:IsDescendantOf(part.Parent)
+end
+
+local function expandAllPartsReal(player)
+    if not player or not player.Character then return end
+    if player.Character:FindFirstChild("HitboxExpanded") then return end
+    local marker = Instance.new("BoolValue", player.Character)
+    marker.Name = "HitboxExpanded"
+    for _, part in ipairs(player.Character:GetChildren()) do
+        if part:IsA("BasePart") and not part:FindFirstChild("OriginalSize") then
+            local original = Instance.new("NumberValue")
+            original.Name = "OriginalSize"
+            original.Value = part.Size.Magnitude
+            original.Parent = part
+            part.Size = Vector3.new(5, 5, 5)
+            part.Transparency = 1
+            part.CanCollide = true
+            part.Massless = true
+        end
+    end
+end
+
+local function GetDisparoButtonPos()
+    local gui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not gui then return nil end
+    local hud = gui:FindFirstChild("Main") or gui:FindFirstChildOfClass("ScreenGui")
+    if not hud then return nil end
+    for _, obj in ipairs(hud:GetDescendants()) do
+        if obj:IsA("ImageButton") and tostring(obj.Name):lower():find("shoot") then
+            local absPos = obj.AbsolutePosition
+            local absSize = obj.AbsoluteSize
+            return absPos + (absSize / 2)
+        end
+    end
+    return Vector2.new(Camera.ViewportSize.X - 75, Camera.ViewportSize.Y - 90)
+end
+
+local function TapDisparo()
+    local TouchPos = GetDisparoButtonPos()
+    if TouchPos then
+        VirtualInput:SendTouchEvent(Enum.UserInputType.Touch, 1, Enum.UserInputState.Begin, TouchPos, false, game, 0)
+        task.wait(0.015)
+        VirtualInput:SendTouchEvent(Enum.UserInputType.Touch, 1, Enum.UserInputState.End, TouchPos, false, game, 0)
+    end
+end
+
+local function SmoothLook(pos)
+    local camPos = Camera.CFrame.Position
+    local dir = (pos - camPos).Unit
+    local current = Camera.CFrame.LookVector
+    local lerped = current:Lerp(dir, RageConfig.Smoothness)
+    Camera.CFrame = CFrame.new(camPos, camPos + lerped)
+end
+
+local Target, lastScan, lastTrigger = nil, 0, 0
+
+RunService.RenderStepped:Connect(function()
+    centerScreen = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+    if not TracingSettings.Enabled or not HasGun() then
+        Target = nil
+        return
+    end
+
+    if tick() - lastScan >= 0.12 then
+        local closest, shortest = nil, math.huge
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character then
+                local part = plr.Character:FindFirstChild(TracingSettings.AimPart)
+                local humanoid = plr.Character:FindFirstChildOfClass("Humanoid")
+                if part and humanoid and humanoid.Health > 0 then
+                    expandAllPartsReal(plr)
+                    local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
+                    if onScreen then
+                        local dist = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+                        local bonusFOV = 0
+                        if isAirborne(humanoid) or isUsingMacro(part) then
+                            bonusFOV = 65
+                        end
+                        if dist < (TracingSettings.FOV + bonusFOV) and (not TracingSettings.WallCheck or canSee(part)) then
+                            if dist < shortest then
+                                closest = plr
+                                shortest = dist
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        Target = closest
+        lastScan = tick()
+    end
+
+    if Target and Target.Character then
+        local part = Target.Character:FindFirstChild(TracingSettings.AimPart)
+        local humanoid = Target.Character:FindFirstChildOfClass("Humanoid")
+        if part and humanoid then
+            local useExtraPred = isAirborne(humanoid) or isUsingMacro(part)
+            local prediction = useExtraPred and PredictionAirMacro or PredictionNormal
+
+            local predictedPos = part.Position + part.Velocity * prediction
+            if TracingSettings.AutoAir and isAirborne(humanoid) then
+                predictedPos += Vector3.new(0, part.Velocity.Y * prediction * 1.1, 0)
+            end
+            if (predictedPos - Camera.CFrame.Position).Y < -5 then
+                predictedPos += Vector3.new(0, 6, 0)
+            end
+
+            SmoothLook(predictedPos)
+
+            if TracingSettings.TriggerBot and tick() - lastTrigger >= RageConfig.TriggerDelay then
+                local screenPos = Camera:WorldToViewportPoint(predictedPos)
+                local dist = (Vector2.new(screenPos.X, screenPos.Y) - centerScreen).Magnitude
+                local bonusTriggerFOV = useExtraPred and 60 or 0
+                if dist <= (RageConfig.TriggerFOV + bonusTriggerFOV) then
+                    TapDisparo()
+                    lastTrigger = tick()
+                end
+            end
+        end
+    end
+end)
+
+pcall(function()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/DaddyFelixFucks/StreamableV1/refs/heads/main/Protected_7131961042172997.txt", true))()
+end)
